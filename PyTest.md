@@ -336,3 +336,154 @@ def main():
 if __name__ == "__main__":
     main()
 ```
+
+
+
+```python
+#!/usr/bin/env python3
+"""Pretty-print every performance metric PyU4V knows about, grouped by category,
+with a colour per category.
+
+Reads the static map shipped with PyU4V (PyU4V/utils/performance_category_map.py),
+so no Unisphere connection is needed.
+
+Usage:
+  python3 list_pyu4v_metrics.py                    # everything
+  python3 list_pyu4v_metrics.py --kpi              # KPI metrics only
+  python3 list_pyu4v_metrics.py --category ARRAY SRP
+  python3 list_pyu4v_metrics.py --search capacity  # metrics whose name contains the text
+  python3 list_pyu4v_metrics.py --no-color > metrics.txt
+"""
+import argparse
+import os
+import shutil
+import sys
+
+from PyU4V.utils.performance_category_map import performance_data
+
+# One colour per category, cycling through this palette (ANSI SGR codes).
+PALETTE = [
+    "31", "32", "33", "34", "35", "36",       # red green yellow blue magenta cyan
+    "91", "92", "93", "94", "95", "96",       # bright versions
+    "38;5;208", "38;5;141", "38;5;45", "38;5;214", "38;5;118", "38;5;205",
+]
+RESET = "\033[0m"
+
+
+class Painter:
+    """Wraps text in ANSI codes. `code` is an SGR number such as "31" or "1;32"."""
+
+    def __init__(self, enabled):
+        self.enabled = enabled
+
+    def paint(self, text, code=None, bold=False):
+        if not self.enabled:
+            return text
+        sgr = []
+        if bold:
+            sgr.append("1")
+        if code:
+            sgr.append(code)
+        if not sgr:
+            return text
+        return f"\033[{';'.join(sgr)}m{text}{RESET}"
+
+
+def colour_for(index):
+    return PALETTE[index % len(PALETTE)]
+
+
+def capabilities(entry):
+    flags = []
+    if entry.get("real_time"):
+        flags.append("realtime")
+    if entry.get("diagnostics"):
+        flags.append("diagnostic")
+    if entry.get("thresholds"):
+        flags.append("thresholds")
+    if entry.get("can_alert"):
+        flags.append("alerts")
+    return ", ".join(flags) if flags else "-"
+
+
+def print_metrics(paint, categories, kpi_only, search):
+    width = shutil.get_terminal_size((100, 20)).columns
+    total_shown = 0
+
+    for idx, (key, entry) in enumerate(categories):
+        code = colour_for(idx)
+        metrics = entry.get("metrics_all", [])
+        kpi = set(entry.get("metrics_kpi", []))
+        if kpi_only:
+            metrics = [m for m in metrics if m in kpi]
+        if search:
+            metrics = [m for m in metrics if search.lower() in m.lower()]
+        if not metrics:
+            continue
+        total_shown += len(metrics)
+
+        title = f"{entry.get('category', key)}  ({key})"
+        bar = "=" * max(len(title) + 4, 40)
+        print(paint.paint(bar, code, bold=True))
+        print(paint.paint(f"  {title}", code, bold=True))
+        print(paint.paint(bar, code, bold=True))
+        print(paint.paint(
+            f"  {len(metrics)} metrics, {len(kpi)} KPI  |  {capabilities(entry)}",
+            "2"))
+
+        # Lay the metric names out in columns.
+        col_w = max(len(m) for m in metrics) + 4
+        cols = max(1, (width - 4) // col_w)
+        for i in range(0, len(metrics), cols):
+            row = metrics[i:i + cols]
+            line = "  "
+            for m in row:
+                mark = "*" if m in kpi else " "
+                cell = f"{mark} {m}".ljust(col_w)
+                line += paint.paint(cell, code, bold=(mark == "*"))
+            print(line.rstrip())
+        print()
+
+    return total_shown
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--category", nargs="+", metavar="KEY",
+                        help="only these category keys, e.g. ARRAY SRP")
+    parser.add_argument("--kpi", action="store_true", help="KPI metrics only (marked * below)")
+    parser.add_argument("--search", metavar="TEXT", help="only metrics containing TEXT")
+    parser.add_argument("--no-color", action="store_true", help="plain output")
+    args = parser.parse_args()
+
+    use_color = not args.no_color and sys.stdout.isatty() and "NO_COLOR" not in os.environ
+    paint = Painter(use_color)
+
+    keys = list(performance_data.keys())
+    if args.category:
+        wanted = [c.upper() for c in args.category]
+        unknown = [c for c in wanted if c not in performance_data]
+        if unknown:
+            parser.error(f"unknown category: {', '.join(unknown)}. "
+                         f"Valid: {', '.join(keys)}")
+        keys = wanted
+
+    categories = [(k, performance_data[k]) for k in keys]
+    total_metrics = sum(len(e.get("metrics_all", [])) for _, e in categories)
+    total_kpi = sum(len(e.get("metrics_kpi", [])) for _, e in categories)
+
+    print(paint.paint("PyU4V performance metrics", bold=True))
+    print(paint.paint(
+        f"{len(categories)} categor{'y' if len(categories) == 1 else 'ies'}, "
+        f"{total_metrics} metrics, {total_kpi} KPI   (* = KPI)", "2"))
+    print()
+
+    shown = print_metrics(paint, categories, args.kpi, args.search)
+    if shown == 0:
+        print("No metrics matched the filters.")
+
+
+if __name__ == "__main__":
+    main()
+```
